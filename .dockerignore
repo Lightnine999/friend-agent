@@ -1,0 +1,43 @@
+# 이미지에 넣지 않을 파일 목록
+
+# 비밀값과 로컬 환경
+**/.env
+**/.env.*
+.venv/
+
+# Git 과 GitHub 설정
+.git/
+.gitignore
+.github/
+
+# 캐시와 운영체제가 만든 파일
+**/__pycache__/
+**/*.pyc
+.pytest_cache/
+**/.DS_Store
+
+# 도구가 만든 작업 기록
+.claude/
+.omc/
+
+# 실행에 필요 없는 코드와 자료
+tests/
+docs/
+scripts/
+starter/
+supabase/
+hello/
+data/eval/
+data/samples/
+
+# 개발·배포용 파일
+requirements-dev.txt
+pytest.ini
+.gcloudignore
+.dockerignore
+Dockerfile
+Procfile
+.python-version
+README.md
+AGENTS.md
+CLAUDE.md
