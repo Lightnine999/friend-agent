@@ -72,3 +72,17 @@ jobs:
         run: |
           echo "배포된 주소 ${{ steps.deploy.outputs.url }}"
           echo "배포한 이미지 $IMAGE"
+
+      # 배포가 끝나면 연결표 한 줄을 실행 요약(Job Summary)에 남긴다
+      - name: 배포 기록 남기기
+        run: |
+          SERVICE="${{ vars.SERVICE }}"
+          REV=$(gcloud run services describe "$SERVICE" --region us-central1 --format 'value(status.latestReadyRevisionName)')
+          DIGEST=$(gcloud run revisions describe "$REV" --region us-central1 --format 'value(status.imageDigest)')
+          {
+            echo "### 배포 기록"
+            echo ""
+            echo "| 서비스 | 커밋 SHA | 리비전 | 이미지 다이제스트 |"
+            echo "|---|---|---|---|"
+            echo "| $SERVICE | ${COMMIT:0:12} | $REV | ${DIGEST##*@sha256:} |"
+          } >> "$GITHUB_STEP_SUMMARY"
