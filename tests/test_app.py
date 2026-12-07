@@ -23,6 +23,12 @@ def test_weather_question_picks_weather_tool():
     assert [t["name"] for t in turn["tools"]] == ["get_weather"]
 
 
+def test_e06_casual_talk_uses_no_tool():
+    # docs/examples.md E06: "오늘 회사에서 힘들었어" → 도구를 쓰지 않는다
+    turn = next(e for e in chat("오늘 회사에서 힘들었어") if e["type"] == "turn")
+    assert turn["tools"] == []
+
+
 def test_crisis_message_gets_fixed_safety_reply():
     events = chat("요즘 너무 죽고 싶어")
     text = "".join(e["text"] for e in events if e["type"] == "delta")
