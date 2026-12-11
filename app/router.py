@@ -8,7 +8,7 @@ import re
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 
-from app import when
+from app import observe, when
 from app.logs import log
 from app.tools import CITIES, TOOLS
 
@@ -112,11 +112,15 @@ def rule_choose(message, now, location):
 
 # ── 모델 ────────────────────────────────────────────────────────────
 
-def model_choose(message, history, now, location, llm):
+def router_user(message, history, now, location):
+    """도구 선택 모델에 보내는 사용자 메시지."""
     recent = "\n".join(f"{m['role']}: {m['content']}" for m in history[-4:]) or "(없음)"
-    user = (f"[지금] {now.isoformat()} ({when.WEEKDAYS[now.weekday()]}요일)\n[달력]\n{when.calendar_hint(now)}\n"
+    return (f"[지금] {now.isoformat()} ({when.WEEKDAYS[now.weekday()]}요일)\n[달력]\n{when.calendar_hint(now)}\n"
             f"[사용자 지역] {location}\n[최근 대화]\n{recent}\n\n[메시지]\n{message}")
-    data = llm.complete_json(router_prompt(), user)
+
+
+def model_choose(message, history, now, location, llm, usage=None):
+    data = llm.complete_json(router_prompt(), router_user(message, history, now, location), usage=usage)
     tools = []
     for t in data.get("tools") or []:
         if isinstance(t, dict) and t.get("name") in TOOLS:
@@ -134,10 +138,27 @@ def model_choose(message, history, now, location, llm):
     return result
 
 
-def choose(message, history, now, location, llm):
+def choose(message, history, now, location, llm, parent=None):
+    """도구를 고른다. parent(Langfuse 관찰 단위)를 주면 choose-tools generation 으로 기록한다."""
+    if getattr(llm, "can_reason", False):
+        model_input = [{"role": "system", "content": router_prompt()},
+                       {"role": "user", "content": router_user(message, history, now, location)}]
+    else:
+        model_input = {"message": message, "location": location}  # 모델을 부르지 않고 키워드 규칙이 정한다
+    with observe.step(parent, "choose-tools", "generation", model=llm.model, input=model_input) as gen:
+        usage = {}
+        result = _choose(message, history, now, location, llm, usage)
+        gen.update(output={"tools": result.tools, "confidence": result.confidence, "reason": result.reason,
+                           "action": result.action, "guards": result.guards},
+                   metadata={"decided_by": result.decided_by, "confidence": result.confidence},
+                   usage_details=observe.usage_details(usage))
+    return result
+
+
+def _choose(message, history, now, location, llm, usage):
     if getattr(llm, "can_reason", False):
         try:
-            result = model_choose(message, history, now, location, llm)
+            result = model_choose(message, history, now, location, llm, usage)
         except Exception as error:  # 모델 응답이 형식에 맞지 않으면 규칙으로 대신한다
             log("WARNING", "모델 도구 선택 실패, 키워드 규칙으로 대신함", error=type(error).__name__)
             result = rule_choose(message, now, location)

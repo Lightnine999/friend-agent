@@ -5,4 +5,6 @@
 import os
 
 os.environ.update({"LLM_PROVIDER": "fake", "LLM_API_KEY": "", "STORAGE": "memory", "AUTH": "none"})
+# 테스트는 Langfuse 로 기록을 보내지 않는다(.env 에 키가 있어도 끈다)
+os.environ.update({"LANGFUSE_PUBLIC_KEY": "", "LANGFUSE_SECRET_KEY": ""})
 os.environ.setdefault("ENV", "test")

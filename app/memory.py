@@ -6,7 +6,7 @@
 """
 import re
 
-from app import when
+from app import observe, when
 from app.logs import log
 from app.safety import is_sensitive
 
@@ -75,20 +75,38 @@ def rule_extract(message):
     return {"add": found, "update": [], "remove": []}
 
 
-def update_memories(store, uid, user_message, reply, now, llm):
-    """방금 턴에서 기억할 것을 뽑아 저장한다. 바뀐 내용을 돌려준다(화면 표시용)."""
-    existing = store.list_memories(uid)
-    if getattr(llm, "can_reason", False):
-        listed = "\n".join(f"- id={m['id']} ({m['kind']}) {m['text']}" for m in existing) or "(없음)"
-        user = f"[지금] {now:%Y-%m-%d %H:%M}\n[달력]\n{when.calendar_hint(now)}\n[이미 있는 기억]\n{listed}\n\n[대화]\nuser: {user_message}\nassistant: {reply}"
-        try:
-            plan = llm.complete_json(EXTRACT_PROMPT, user)
-        except Exception as error:
-            log("WARNING", "기억 정리 실패", error=type(error).__name__)
-            return {"added": [], "updated": [], "removed": []}
-    else:
-        plan = rule_extract(user_message)
+def update_memories(store, uid, user_message, reply, now, llm, parent=None):
+    """방금 턴에서 기억할 것을 뽑아 저장한다. 바뀐 내용을 돌려준다(화면 표시용).
 
+    parent(Langfuse 관찰 단위)를 주면 memory-update generation 으로 기록한다.
+    """
+    existing = store.list_memories(uid)
+    with observe.step(parent, "memory-update", "generation", model=llm.model) as gen:
+        usage = {}
+        if getattr(llm, "can_reason", False):
+            listed = "\n".join(f"- id={m['id']} ({m['kind']}) {m['text']}" for m in existing) or "(없음)"
+            user = f"[지금] {now:%Y-%m-%d %H:%M}\n[달력]\n{when.calendar_hint(now)}\n[이미 있는 기억]\n{listed}\n\n[대화]\nuser: {user_message}\nassistant: {reply}"
+            gen.update(input=[{"role": "system", "content": EXTRACT_PROMPT}, {"role": "user", "content": user}])
+            try:
+                plan = llm.complete_json(EXTRACT_PROMPT, user, usage=usage)
+            except Exception as error:
+                log("WARNING", "기억 정리 실패", error=type(error).__name__)
+                gen.update(level="WARNING", status_message=type(error).__name__,
+                           usage_details=observe.usage_details(usage))
+                return {"added": [], "updated": [], "removed": []}
+        else:
+            gen.update(input={"message": user_message, "decided_by": "rule"})
+            plan = rule_extract(user_message)
+        changes = apply_plan(store, uid, existing, plan)
+        gen.update(output={"added": [m["text"] for m in changes["added"]],
+                           "updated": [m["text"] for m in changes["updated"]],
+                           "removed": [m["text"] for m in changes["removed"]]},
+                   usage_details=observe.usage_details(usage))
+    return changes
+
+
+def apply_plan(store, uid, existing, plan):
+    """기억 정리 결과(plan)를 저장소에 반영한다. 민감 정보는 저장하지 않는다."""
     known_ids = {m["id"]: m for m in existing}
     known_texts = {m["text"] for m in existing}
     changes = {"added": [], "updated": [], "removed": []}
@@ -112,8 +130,11 @@ def update_memories(store, uid, user_message, reply, now, llm):
     return changes
 
 
-def maybe_summarize(store, uid, llm):
-    """요약되지 않은 메시지가 많으면 앞쪽을 요약에 합친다. 요약했으면 True."""
+def maybe_summarize(store, uid, llm, parent=None):
+    """요약되지 않은 메시지가 많으면 앞쪽을 요약에 합친다. 요약했으면 True.
+
+    요약할 때만 memory-summary generation 을 남긴다(parent 를 주었을 때).
+    """
     summary = store.get_summary(uid)
     pending = store.messages_after(uid, summary["covers_until"] if summary else 0)
     if len(pending) <= SUMMARIZE_AFTER:
@@ -121,11 +142,17 @@ def maybe_summarize(store, uid, llm):
     batch = pending[:SUMMARIZE_BATCH]
     talk = "\n".join(f"{m['role']}: {m['content']}" for m in batch)
     previous = f"[기존 요약]\n{summary['text']}\n\n" if summary else ""
-    if getattr(llm, "can_reason", False):
-        text = llm.complete_text([{"role": "system", "content": SUMMARY_PROMPT},
-                                  {"role": "user", "content": f"{previous}[대화]\n{talk}"}])
-    else:
-        text = ((summary["text"] + " ") if summary else "") + f"메시지 {len(batch)}개를 주고받았다."
+    with observe.step(parent, "memory-summary", "generation", model=llm.model,
+                      metadata={"merged_messages": len(batch)}) as gen:
+        usage = {}
+        if getattr(llm, "can_reason", False):
+            prompt = [{"role": "system", "content": SUMMARY_PROMPT},
+                      {"role": "user", "content": f"{previous}[대화]\n{talk}"}]
+            gen.update(input=prompt)
+            text = llm.complete_text(prompt, usage=usage)
+        else:
+            text = ((summary["text"] + " ") if summary else "") + f"메시지 {len(batch)}개를 주고받았다."
+        gen.update(output=text, usage_details=observe.usage_details(usage))
     store.save_summary(uid, text[:2000], batch[-1]["id"])
     log("INFO", "대화 요약 갱신", covered=len(batch))
     return True
